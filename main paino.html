@@ -1,0 +1,269 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Key Finder</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: radial-gradient(ellipse at center, #1a1a2e 0%, #0d0d17 100%);
+    color: #fff;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .app { text-align: center; width: 100%; padding: 24px; }
+  h1 {
+    font-size: 18px; font-weight: 500; letter-spacing: 2px;
+    color: #8888aa; text-transform: uppercase; margin-bottom: 40px;
+  }
+  .note-display {
+    font-size: 120px; font-weight: 700; line-height: 1; color: #fff;
+    text-shadow: 0 0 40px rgba(120, 140, 255, 0.6);
+    transition: color 0.15s ease; min-height: 140px;
+  }
+  .note-display.active { color: #7c8cff; }
+  .key-label {
+    font-size: 22px; font-weight: 600; color: #7c8cff;
+    letter-spacing: 1px; min-height: 30px; margin-bottom: 6px;
+  }
+  .octave { font-size: 32px; vertical-align: super; color: #8888aa; }
+  .freq { font-size: 20px; color: #8888aa; margin-top: 10px; min-height: 28px; }
+  .status { margin-top: 50px; font-size: 15px; color: #6a6a85; }
+  button {
+    margin-top: 30px; background: #7c8cff; color: #fff; border: none;
+    padding: 16px 40px; border-radius: 30px; font-size: 17px; font-weight: 600;
+    cursor: pointer; box-shadow: 0 4px 20px rgba(124, 140, 255, 0.4);
+  }
+  button:active { transform: scale(0.97); }
+  button.listening { background: #ff5c7c; box-shadow: 0 4px 20px rgba(255, 92, 124, 0.4); }
+  .bar-wrap {
+    width: 100%; max-width: 300px; height: 4px; background: #222236;
+    border-radius: 2px; margin: 20px auto 0; overflow: hidden;
+  }
+  .bar { height: 100%; width: 0%; background: #7c8cff; transition: width 0.1s ease; }
+</style>
+</head>
+<body>
+
+<div class="app">
+  <h1>Key Finder</h1>
+  <div class="key-label" id="keyLabel">&nbsp;</div>
+  <div class="note-display" id="noteDisplay">--</div>
+  <div class="freq" id="freqDisplay">&nbsp;</div>
+  <div class="bar-wrap"><div class="bar" id="volBar"></div></div>
+  <button id="toggleBtn">Start Listening</button>
+  <div class="status" id="status">Tap start and sing a note</div>
+</div>
+
+<script>
+const NOTE_NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+
+let audioCtx = null;
+let analyser = null;
+let mediaStream = null;
+let rafId = null;
+let listening = false;
+
+// Key lock-on: require the same key to repeat before locking it in
+let candidateKey = null;
+let candidateCount = 0;
+const STABLE_FRAMES_NEEDED = 8; // consecutive matching frames before locking a key
+
+const noteDisplay = document.getElementById('noteDisplay');
+const keyLabel = document.getElementById('keyLabel');
+const freqDisplay = document.getElementById('freqDisplay');
+const statusEl = document.getElementById('status');
+const toggleBtn = document.getElementById('toggleBtn');
+const volBar = document.getElementById('volBar');
+
+toggleBtn.addEventListener('click', () => {
+  if (!listening) {
+    startListening();
+  } else {
+    stopListening();
+  }
+});
+
+async function startListening() {
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false
+      }
+    });
+  } catch (err) {
+    statusEl.textContent = 'Microphone access denied or unavailable.';
+    return;
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const source = audioCtx.createMediaStreamSource(mediaStream);
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 2048;
+  source.connect(analyser);
+
+  listening = true;
+  toggleBtn.textContent = 'Stop Listening';
+  toggleBtn.classList.add('listening');
+  statusEl.textContent = 'Listening...';
+  noteDisplay.textContent = '--';
+  noteDisplay.classList.remove('active');
+  keyLabel.innerHTML = '&nbsp;';
+  freqDisplay.innerHTML = '&nbsp;';
+  candidateKey = null;
+  candidateCount = 0;
+
+  update();
+}
+
+function stopListening() {
+  listening = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  toggleBtn.textContent = 'Start Listening';
+  toggleBtn.classList.remove('listening');
+  statusEl.textContent = 'Tap start and sing a note';
+  noteDisplay.textContent = '--';
+  noteDisplay.classList.remove('active');
+  keyLabel.innerHTML = '&nbsp;';
+  freqDisplay.innerHTML = '&nbsp;';
+  volBar.style.width = '0%';
+  candidateKey = null;
+  candidateCount = 0;
+}
+
+function update() {
+  if (!listening) return;
+
+  const bufferLength = analyser.fftSize;
+  const buffer = new Float32Array(bufferLength);
+  analyser.getFloatTimeDomainData(buffer);
+
+  // volume / signal level for the bar
+  let rms = 0;
+  for (let i = 0; i < bufferLength; i++) rms += buffer[i] * buffer[i];
+  rms = Math.sqrt(rms / bufferLength);
+  volBar.style.width = Math.min(100, rms * 400) + '%';
+
+  const freq = autoCorrelate(buffer, audioCtx.sampleRate);
+
+  if (freq !== -1 && rms > 0.015) {
+    const { note, octave } = frequencyToNote(freq);
+    const key = note; // "key" = pitch class only, ignore octave
+
+    if (key === candidateKey) {
+      candidateCount++;
+    } else {
+      candidateKey = key;
+      candidateCount = 1;
+    }
+
+    // Once the same key has held steady for enough frames, lock it in,
+    // show it, and stop listening entirely. No more recalculating.
+    if (candidateCount >= STABLE_FRAMES_NEEDED) {
+      keyLabel.textContent = 'You are on Key ' + key;
+      noteDisplay.innerHTML = note + '<span class="octave">' + octave + '</span>';
+      noteDisplay.classList.add('active');
+      freqDisplay.textContent = freq.toFixed(1) + ' Hz';
+      lockKeyAndStop();
+      return;
+    }
+  } else {
+    candidateKey = null;
+    candidateCount = 0;
+  }
+
+  rafId = requestAnimationFrame(update);
+}
+
+// Called once a key has been detected steadily. Locks the display and
+// fully stops the mic/analysis loop so nothing keeps recalculating.
+function lockKeyAndStop() {
+  listening = false;
+  if (rafId) cancelAnimationFrame(rafId);
+  if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+  if (audioCtx) audioCtx.close();
+  toggleBtn.textContent = 'Start Listening';
+  toggleBtn.classList.remove('listening');
+  statusEl.textContent = 'Locked. Tap Start Listening to check again.';
+}
+
+// Autocorrelation-based pitch detection (standard approach for voice/instrument tuning)
+function autoCorrelate(buffer, sampleRate) {
+  const SIZE = buffer.length;
+
+  // Trim silence from edges by checking RMS threshold
+  let rms = 0;
+  for (let i = 0; i < SIZE; i++) rms += buffer[i] * buffer[i];
+  rms = Math.sqrt(rms / SIZE);
+  if (rms < 0.01) return -1;
+
+  let r1 = 0, r2 = SIZE - 1, thresh = 0.2;
+  for (let i = 0; i < SIZE / 2; i++) {
+    if (Math.abs(buffer[i]) < thresh) { r1 = i; break; }
+  }
+  for (let i = 1; i < SIZE / 2; i++) {
+    if (Math.abs(buffer[SIZE - i]) < thresh) { r2 = SIZE - i; break; }
+  }
+
+  const trimmedBuffer = buffer.slice(r1, r2);
+  const newSize = trimmedBuffer.length;
+
+  const c = new Array(newSize).fill(0);
+  for (let lag = 0; lag < newSize; lag++) {
+    for (let i = 0; i < newSize - lag; i++) {
+      c[lag] += trimmedBuffer[i] * trimmedBuffer[i + lag];
+    }
+  }
+
+  let d = 0;
+  while (d < newSize - 1 && c[d] > c[d + 1]) d++;
+
+  let maxVal = -1, maxPos = -1;
+  for (let i = d; i < newSize; i++) {
+    if (c[i] > maxVal) {
+      maxVal = c[i];
+      maxPos = i;
+    }
+  }
+
+  if (maxPos <= 0) return -1;
+
+  let T0 = maxPos;
+
+  // Parabolic interpolation for better precision
+  const x1 = c[T0 - 1] || c[T0];
+  const x2 = c[T0];
+  const x3 = c[T0 + 1] || c[T0];
+  const a = (x1 + x3 - 2 * x2) / 2;
+  const b = (x3 - x1) / 2;
+  if (a) T0 = T0 - b / (2 * a);
+
+  const freq = sampleRate / T0;
+
+  if (freq < 60 || freq > 1500) return -1;
+
+  return freq;
+}
+
+function frequencyToNote(freq) {
+  const A4 = 440;
+  const semitonesFromA4 = 12 * Math.log2(freq / A4);
+  const noteIndex = Math.round(semitonesFromA4) + 9 + 48; // offset so 0 = C0
+  const note = NOTE_NAMES[((noteIndex % 12) + 12) % 12];
+  const octave = Math.floor(noteIndex / 12);
+  return { note, octave };
+}
+</script>
+
+</body>
+</html>

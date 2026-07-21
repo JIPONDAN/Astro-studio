@@ -1,0 +1,231 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>ASTRO STUDIO LAB v3.1</title>
+<style>
+/* FORCE LANDSCAPE */
+@media screen and (orientation: portrait) {
+  body::before {
+    content: "Please rotate your phone to landscape 🔄";
+    position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+    background: #0a0a0a; color: #00ff88;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 24px; z-index: 999;
+  }
+}
+body {
+  background: #0a0a0a; color: white; font-family: sans-serif;
+  margin: 0; padding: 10px; overflow: hidden; height: 100vh;
+  touch-action: none; user-select: none;
+}
+h1 { color: #00ff88; font-size: 16px; margin: 5px 0; }
+.row { display: flex; gap: 8px; margin-bottom: 8px; }
+.section { padding: 8px; border: 1px solid #333; border-radius: 6px; background: #111; }
+.section.small { flex: 1; }
+.btn { padding: 6px 10px; margin: 2px; font-size: 11px; background: #222; color: white; border: 1px solid #00ff88; border-radius: 5px; cursor: pointer; min-width: 45px; }
+.btn.active { background: #ff0044; color: white; font-weight: bold; border-color: #ff0044; } /* RED WHEN RECORDING */
+.btn.rec { border-color: #ff0044; color: #ff0044; }
+select { padding: 6px; font-size: 11px; background: #222; color: white; border: 1px solid #00ff88; border-radius: 5px; }
+input[type=file] { color: #00ff88; font-size: 10px; width: 120px; }
+.piano { display: flex; height: 100px; width: 100%; }
+.key { flex: 1; height: 100%; background: white; margin: 0 1px; border-radius: 0 0 4px 4px; cursor: pointer; position: relative; touch-action: none; }
+.key.black { flex: 0 0 3.8%; height: 62%; background: black; margin: 0 -1.9%; z-index: 2; border-radius: 0 0 3px 3px; }
+.key.active { background: #00ff88!important; }
+</style>
+</head>
+<body>
+<h1>🎛️ ASTRO LAB v3.1</h1>
+<div class="row">
+  <div class="section small">
+    <h1>🥁 BEAT</h1>
+    <input type="file" id="beatUpload" accept="audio/*">
+    <button class="btn" id="playBeat">▶</button>
+    <button class="btn" id="stopBeat">⏹</button>
+  </div>
+  <div class="section small">
+    <h1>🎼 VOICE</h1>
+    <select id="voiceSelect">
+      <option value="piano">Piano Dual</option>
+      <option value="grand">Grand Dual</option>
+      <option value="strings">Strings</option>
+    </select>
+  </div>
+  <div class="section small"> <!-- NEW RECORDER SECTION -->
+    <h1>🎙️ RECORDER</h1>
+    <button class="btn rec" id="recBtn">● REC</button>
+    <button class="btn" id="downloadBtn" disabled>⬇ SAVE</button>
+  </div>
+</div>
+
+<div class="section">
+  <h1>🎹 PADS: DO DI RE MO MI FA FI SO ZI LA LI TI</h1>
+  <button class="btn chord-btn" data-chord="C">DO</button>
+  <button class="btn chord-btn" data-chord="C#">DI</button>
+  <button class="btn chord-btn" data-chord="D">RE</button>
+  <button class="btn chord-btn" data-chord="D#">MO</button>
+  <button class="btn chord-btn" data-chord="E">MI</button>
+  <button class="btn chord-btn" data-chord="F">FA</button>
+  <button class="btn chord-btn" data-chord="F#">FI</button>
+  <button class="btn chord-btn" data-chord="G">SO</button>
+  <button class="btn chord-btn" data-chord="G#">ZI</button>
+  <button class="btn chord-btn" data-chord="A">LA</button>
+  <button class="btn chord-btn" data-chord="A#">LI</button>
+  <button class="btn chord-btn" data-chord="B">TI</button>
+</div>
+
+<div class="section">
+  <h1>🎼 SOLO - 2 OCTAVES</h1>
+  <div class="piano" id="piano"></div>
+</div>
+
+<audio id="beatPlayer" loop></audio>
+
+<script>
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+const masterGain = audioCtx.createGain();
+masterGain.gain.value = 0.4;
+masterGain.connect(audioCtx.destination);
+
+// NEW: RECORDER SETUP
+let mediaRecorder, recordedChunks = [];
+const dest = audioCtx.createMediaStreamDestination(); // CAPTURE ALL SOUND
+masterGain.connect(dest); // ROUTE MASTER TO RECORDER
+
+let currentChord = null, activeNotes = new Map(), beatPlayer = document.getElementById('beatPlayer');
+beatPlayer.src = "https://cdn.pixabay.com/download/audio/2022/03/24/audio_d1718f07a1.mp3";
+
+// BEAT
+document.getElementById('beatUpload').onchange = (e) => {
+  const file = e.target.files[0];
+  if(file){ beatPlayer.src = URL.createObjectURL(file); }
+}
+document.getElementById('playBeat').onclick = () => { audioCtx.resume(); beatPlayer.play(); }
+document.getElementById('stopBeat').onclick = () => { beatPlayer.pause(); beatPlayer.currentTime = 0; }
+
+// 12 CHORDS
+const chords = {
+  C: [261.63, 329.63, 392.00], 'C#':[277.18, 349.23, 415.30], D: [293.66, 369.99, 440.00],
+  'D#':[311.13, 392.00, 466.16], E: [329.63, 415.30, 493.88], F: [349.23, 440.00, 523.25],
+  'F#':[369.99, 466.16, 554.37], G: [392.00, 493.88, 587.33], 'G#':[415.30, 523.25, 622.25],
+  A: [440.00, 554.37, 659.25], 'A#':[466.16, 587.33, 698.46], B: [493.88, 622.25, 739.99]
+};
+
+// 2 OCTAVES PIANO
+const notes = ['C3','C#3','D3','D#3','E3','F3','F#3','G3','G#3','A3','A#3','B3','C4','C#4','D4','D#4','E4','F4','F#4','G4','G#4','A4','A#4','B4'];
+const piano = document.getElementById('piano');
+
+function playSound(note, index, on){
+  audioCtx.resume();
+  const voice = document.getElementById('voiceSelect').value;
+  const base = 261.63 * Math.pow(2, notes.indexOf(note)/12);
+  const freqs = voice === 'piano'? [base, base*1.005] : voice === 'grand'? [base, base*0.995] : [base, base*2];
+
+  if(on){
+    const oscillators = [];
+    freqs.forEach(freq=>{
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.frequency.value = freq;
+      osc.type = voice === 'strings'? 'sawtooth' : 'triangle';
+      gain.gain.setValueAtTime(0, audioCtx.currentTime);
+      gain.gain.linearRampToValueAtTime(0.8, audioCtx.currentTime + 0.01);
+      osc.connect(gain).connect(masterGain);
+      osc.start();
+      oscillators.push({osc, gain});
+    });
+    activeNotes.set(note, oscillators);
+    document.querySelectorAll('.key')[index].classList.add('active');
+  } else {
+    if(activeNotes.has(note)){
+      activeNotes.get(note).forEach(({osc, gain})=>{
+        gain.gain.cancelScheduledValues(audioCtx.currentTime);
+        gain.gain.setValueAtTime(gain.gain.value, audioCtx.currentTime);
+        gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + 0.5);
+        osc.stop(audioCtx.currentTime + 0.6);
+      });
+      activeNotes.delete(note);
+    }
+    document.querySelectorAll('.key')[index].classList.remove('active');
+  }
+}
+
+notes.forEach((n,i)=>{
+  const k = document.createElement('div');
+  k.className = n.includes('#')? 'key black' : 'key';
+  k.addEventListener('touchstart', (e) => {e.preventDefault(); playSound(n,i,true);});
+  k.addEventListener('touchend', () => playSound(n,i,false));
+  k.addEventListener('mousedown', () => playSound(n,i,true));
+  k.addEventListener('mouseup', () => playSound(n,i,false));
+  k.addEventListener('mouseleave', () => playSound(n,i,false));
+  piano.appendChild(k);
+});
+
+// CHORD PADS
+document.querySelectorAll('.chord-btn').forEach(btn=>{
+  btn.onclick = () => {
+    audioCtx.resume();
+    document.querySelectorAll('.chord-btn').forEach(b=>b.classList.remove('active'));
+    if(btn.dataset.chord && currentChord!== btn.dataset.chord){
+      btn.classList.add('active');
+      playChord(btn.dataset.chord);
+      currentChord = btn.dataset.chord;
+    } else {
+      stopChord();
+      currentChord = null;
+    }
+  }
+});
+let chordOscs = [];
+function playChord(name){
+  stopChord();
+  chords[name].forEach(freq=>{
+    const osc = audioCtx.createOscillator();
+    osc.frequency.value = freq;
+    osc.type = 'sine';
+    osc.connect(masterGain); // CHANGED: NOW GOES TO MASTER SO IT RECORDS
+    osc.start();
+    chordOscs.push(osc);
+  });
+}
+function stopChord(){
+  chordOscs.forEach(o=>o.stop());
+  chordOscs = [];
+}
+
+// NEW: RECORDER LOGIC
+const recBtn = document.getElementById('recBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+
+recBtn.onclick = () => {
+  if(!mediaRecorder || mediaRecorder.state === 'inactive'){
+    recordedChunks = [];
+    mediaRecorder = new MediaRecorder(dest.stream);
+    mediaRecorder.ondataavailable = (e) => recordedChunks.push(e.data);
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(recordedChunks, {type: 'audio/webm'});
+      downloadBtn.href = URL.createObjectURL(blob);
+      downloadBtn.download = 'AstroLab_Recording.webm';
+      downloadBtn.disabled = false;
+    };
+    mediaRecorder.start();
+    recBtn.textContent = '■ STOP';
+    recBtn.classList.add('active');
+  } else {
+    mediaRecorder.stop();
+    recBtn.textContent = '● REC';
+    recBtn.classList.remove('active');
+  }
+};
+
+downloadBtn.onclick = () => {
+  const a = document.createElement('a');
+  a.href = downloadBtn.href;
+  a.download = 'AstroLab_Recording.webm';
+  a.click();
+};
+</script>
+</body>
+</html>
